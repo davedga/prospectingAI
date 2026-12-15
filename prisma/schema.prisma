@@ -281,3 +281,40 @@ model MetricSnapshot {
   payload   Json
   createdAt DateTime @default(now())
 }
+
+// ---- Research tool (Slack + API) ----------------------------------------
+// One research request (e.g. "find 100 beauty brands with IG links"). Big
+// requests run as a chain of short serverless steps; `state` carries the
+// queue/progress between steps and `results` the finished rows.
+model ResearchJob {
+  id           String    @id @default(cuid())
+  source       String    @default("api") // "slack" | "api"
+  requestedBy  String?
+  requestText  String    @db.Text
+  kind         String // find_brands | research_brands | reprospect
+  params       Json
+  status       String    @default("queued") // queued | running | done | failed
+  state        Json?
+  results      Json?
+  summary      String?   @db.Text
+  error        String?   @db.Text
+  slackChannel String?
+  slackThread  String?
+  emailTo      String?
+  accessToken  String    @unique @default(cuid()) // for the results download link
+  lockedUntil  DateTime?
+  steps        Int       @default(0)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  finishedAt   DateTime?
+
+  @@index([status])
+}
+
+// Editable research prompt + qualification criteria (changed from Slack).
+model ResearchConfig {
+  key       String   @id
+  value     String   @db.Text
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}

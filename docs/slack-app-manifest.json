@@ -1,0 +1,23 @@
+{
+  "display_information": {
+    "name": "DGA Research",
+    "description": "Brand research & prospecting for Dallas Global Agency",
+    "background_color": "#1f3a5f"
+  },
+  "features": {
+    "app_home": { "messages_tab_enabled": true, "messages_tab_read_only_enabled": false, "home_tab_enabled": false },
+    "bot_user": { "display_name": "DGA Research", "always_online": true }
+  },
+  "oauth_config": {
+    "scopes": { "bot": ["app_mentions:read", "chat:write", "files:write", "im:history", "im:read", "im:write"] }
+  },
+  "settings": {
+    "event_subscriptions": {
+      "request_url": "https://prospecting-ai-seven.vercel.app/api/slack/events",
+      "bot_events": ["app_mention", "message.im"]
+    },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false,
+    "token_rotation_enabled": false
+  }
+}
