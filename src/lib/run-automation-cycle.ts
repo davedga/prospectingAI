@@ -7,6 +7,7 @@ import { getFollowUpsSentTodayCount } from "@/lib/daily-limits";
 import { isWithinSendWindow } from "@/lib/send-window";
 import { createDeadline } from "@/lib/time-budget";
 import { checkThreadForReply, resolveThreadIdFromMessageId } from "@/lib/gmail-replies";
+import { outreachAutomationEnabled } from "@/lib/outreach-switch";
 
 const FOLLOWUP_CONCURRENCY = 8;
 // Vercel Hobby's maxDuration ceiling is 60s, but the real constraint is
@@ -49,6 +50,16 @@ export type AutomationCycleResult = {
 export async function runAutomationCycle(
   approvedBy = "auto (cron)"
 ): Promise<AutomationCycleResult> {
+  if (!outreachAutomationEnabled()) {
+    return {
+      pipeline: null,
+      processed: 0,
+      results: [],
+      repliesDetected: 0,
+      skipped: "Outreach automation is disabled (OUTREACH_AUTOMATION_ENABLED is not \"true\").",
+    };
+  }
+
   // One shared wall-clock budget across the pipeline stages AND the
   // follow-up loop below, so a slow discovery retry doesn't starve
   // everything after it — each stage bails cleanly once time is up
