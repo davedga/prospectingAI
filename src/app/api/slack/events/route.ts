@@ -1,7 +1,8 @@
 import { after, NextResponse } from "next/server";
 import { postMessage, verifySlackSignature } from "@/lib/slack";
 import { parseRequest } from "@/research/intent";
-import { handleRequest, HELP_TEXT } from "@/research/actions";
+import { findJobFor, handleRequest, HELP_TEXT } from "@/research/actions";
+import { attachResultsFile } from "@/research/deliver";
 import { kickStep, resumeStalledJobs } from "@/research/runner";
 
 export const maxDuration = 60;
@@ -41,7 +42,10 @@ export async function POST(request: Request) {
   after(async () => {
     try {
       if (!text) return void (await postMessage(ev.channel, HELP_TEXT, thread));
-      const parsed = await parseRequest(text);
+      // Give the router the latest request in this thread/channel so
+      // follow-ups ("where is the file?", "email it to …") resolve to it.
+      const prev = await findJobFor({ slackChannel: ev.channel, slackThread: thread }).catch(() => null);
+      const parsed = await parseRequest(text, { previousRequest: prev ? { text: prev.requestText, status: prev.status } : null });
       const result = await handleRequest(parsed, {
         requestText: text,
         source: "slack",
@@ -51,7 +55,10 @@ export async function POST(request: Request) {
       });
       await postMessage(ev.channel, result.text, thread);
       if (result.type === "job") await kickStep(result.jobId);
-      else await resumeStalledJobs();
+      else {
+        if (result.type === "results") await attachResultsFile(result.jobId, ev.channel, thread);
+        await resumeStalledJobs();
+      }
     } catch (e) {
       console.error("Slack request failed", e);
       await postMessage(ev.channel, `Sorry, something went wrong: ${String(e).slice(0, 200)}`, thread).catch(() => null);

@@ -55,6 +55,13 @@ export type ConfigRequest = {
 
 export type JobStatusRequest = { kind: "job_status" };
 export type HelpRequest = { kind: "help"; reason?: string };
+// Re-send the file/link of an earlier request (e.g. "where is the file?",
+// "email the results to x@y.com").
+export type GetResultsRequest = {
+  kind: "get_results";
+  query?: string | null; // words identifying which earlier request, if given
+  emailTo?: string | null;
+};
 
 export type ConfigKey = "qualification_criteria" | "research_prompt";
 
@@ -65,6 +72,7 @@ export type ResearchRequest =
   | ExclusionsRequest
   | ConfigRequest
   | JobStatusRequest
+  | GetResultsRequest
   | HelpRequest;
 
 export type JobKind = "find_brands" | "research_brands" | "reprospect";

@@ -3,6 +3,7 @@ import { prisma } from "@/lib/prisma";
 import { buildDedupeIndex, normalizeBrand } from "@/lib/ig-lead-dedupe";
 import { CONFIG_LABELS, getAllConfig, getConfig, resetConfig, setConfig } from "./config";
 import { createJob, jobProgress } from "./jobs";
+import { emailResults, resultsLink } from "./deliver";
 import type { ConfigKey, JobRequest, ResearchRequest } from "./types";
 
 export const HELP_TEXT = `I research brands for DGA. Try:
@@ -11,12 +12,14 @@ export const HELP_TEXT = `I research brands for DGA. Try:
 • *Re-prospect:* "Re-prospect 30 brands from our database with 2 POCs each"
 • *Exclusions:* "Add Brand X, Brand Y to the exclusion list" / "Remove Brand X from exclusions" / "Is Brand X excluded?"
 • *Criteria & prompt:* "Show the qualification criteria" / "Add to the criteria: must sell on Amazon" / "Reset the criteria"
+• *Get results again:* "Send the file" / "Email the results to name@company.com"
 • *Status:* "How are my requests going?"
 Results come back here as an Excel file. Add "email it to name@company.com" to also get a link by email.`;
 
 export type ActionResult =
   | { type: "message"; text: string }
-  | { type: "job"; jobId: string; text: string };
+  | { type: "job"; jobId: string; text: string }
+  | { type: "results"; jobId: string; text: string }; // caller may also attach the file
 
 function describe(r: JobRequest): string {
   const pocs = r.pocs ? `, ${r.pocs.count} POC${r.pocs.count > 1 ? "s" : ""} each${r.pocs.titles.length ? ` (${r.pocs.titles.join(", ")})` : ""}` : "";
@@ -52,6 +55,8 @@ export async function handleRequest(
       return { type: "message", text: await config(req, ctx.requestedBy) };
     case "job_status":
       return { type: "message", text: await status(ctx) };
+    case "get_results":
+      return getResults(req, ctx);
     default:
       return { type: "message", text: (req.reason ? `${req.reason}\n\n` : "") + HELP_TEXT };
   }
@@ -119,4 +124,65 @@ async function status(ctx: { slackChannel?: string | null; requestedBy?: string 
   return jobs
     .map((j) => `• ${j.status === "done" ? "✅" : j.status === "failed" ? "❌" : "⏳"} "${j.requestText.slice(0, 80)}": ${j.status}${j.status === "running" || j.status === "queued" ? ` (${jobProgress(j)})` : ""}`)
     .join("\n");
+}
+
+type Ctx = { slackChannel?: string | null; slackThread?: string | null; requestedBy?: string | null };
+
+// The research job a follow-up most likely means: same Slack thread first,
+// then this channel (matching words from the ask if given), then the
+// requester's latest.
+export async function findJobFor(ctx: Ctx, query?: string | null) {
+  const orderBy = { createdAt: "desc" as const };
+  if (ctx.slackChannel && ctx.slackThread) {
+    const j = await prisma.researchJob.findFirst({ where: { slackChannel: ctx.slackChannel, slackThread: ctx.slackThread }, orderBy });
+    if (j) return j;
+  }
+  const scope = ctx.slackChannel ? { slackChannel: ctx.slackChannel } : ctx.requestedBy ? { requestedBy: ctx.requestedBy } : {};
+  if (query?.trim()) {
+    const j = await prisma.researchJob.findFirst({
+      where: { ...scope, requestText: { contains: query.trim(), mode: "insensitive" } },
+      orderBy,
+    });
+    if (j) return j;
+  }
+  const done = await prisma.researchJob.findFirst({ where: { ...scope, status: "done" }, orderBy });
+  if (done) return done;
+  return prisma.researchJob.findFirst({ where: scope, orderBy });
+}
+
+async function getResults(req: Extract<ResearchRequest, { kind: "get_results" }>, ctx: Ctx): Promise<ActionResult> {
+  const job = await findJobFor(ctx, req.query);
+  if (!job) return { type: "message", text: "I couldn't find an earlier request here. Ask me for brands and I'll send the Excel file when it's done." };
+  const label = `"${job.requestText.slice(0, 80)}"`;
+
+  if (job.status === "queued" || job.status === "running") {
+    if (req.emailTo) await prisma.researchJob.update({ where: { id: job.id }, data: { emailTo: req.emailTo } });
+    return {
+      type: "message",
+      text: `${label} is still running (${jobProgress(job)}). I'll post the Excel file in its thread when it's done${req.emailTo ? ` and email a link to ${req.emailTo}` : ""}.`,
+    };
+  }
+
+  const results = (job.results ?? (job.state as { results?: unknown[] } | null)?.results ?? []) as unknown[];
+  if (!results.length) {
+    return {
+      type: "message",
+      text: `${label} ${job.status === "failed" ? `failed${job.error ? `: ${job.error.slice(0, 200)}` : ""}` : "finished with no results"}, so there's no file to send.`,
+    };
+  }
+
+  let emailed = "";
+  if (req.emailTo) {
+    try {
+      await emailResults(job, req.emailTo, job.summary ?? `Results for ${label}`);
+      emailed = `\nEmailed a download link to ${req.emailTo}.`;
+    } catch (e) {
+      emailed = `\nCouldn't send the email: ${String(e).slice(0, 150)}`;
+    }
+  }
+  return {
+    type: "results",
+    jobId: job.id,
+    text: `Here's the Excel file for ${label} (${results.length} brand${results.length === 1 ? "" : "s"}):\n📎 Download: ${resultsLink(job)}${emailed}`,
+  };
 }

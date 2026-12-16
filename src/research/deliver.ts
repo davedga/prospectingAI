@@ -14,6 +14,35 @@ export function resultsLink(job: { id: string; accessToken: string }) {
   return `${appBaseUrl()}/api/research/jobs/${job.id}?format=xlsx&token=${job.accessToken}`;
 }
 
+export function resultsFilename(job: { kind: string; createdAt: Date; id: string }) {
+  return `DGA_research_${job.kind}_${job.createdAt.toISOString().slice(0, 10)}_${job.id.slice(-5)}.xlsx`;
+}
+
+// Attach the Excel file in a Slack thread. Never throws: every results
+// message also carries a download link, so a failed upload (e.g. a missing
+// files:write scope) can't leave the user without the file again.
+export async function attachResultsFile(jobId: string, channel: string, threadTs?: string | null) {
+  try {
+    const { job, results, buffer } = await workbookForJob(jobId);
+    if (!results.length) return false;
+    await uploadFile({ channel, threadTs, filename: resultsFilename(job), data: buffer });
+    return true;
+  } catch (e) {
+    console.error(`Slack file upload for research job ${jobId} failed`, e);
+    return false;
+  }
+}
+
+export async function emailResults(job: { id: string; accessToken: string; requestText: string }, to: string, text: string) {
+  if (!process.env.ADMIN_EMAIL) throw new Error("ADMIN_EMAIL is not set, so results can't be emailed.");
+  await sendGmailMessage({
+    from: process.env.ADMIN_EMAIL,
+    to,
+    subject: `Research results: ${job.requestText.slice(0, 70)}`,
+    text: `${text.replace(/\*/g, "")}\n\nDownload the Excel file: ${resultsLink(job)}`,
+  });
+}
+
 export async function workbookForJob(jobId: string) {
   const job = await prisma.researchJob.findUniqueOrThrow({ where: { id: jobId } });
   const state = (job.state ?? {}) as { rejected?: RejectedBrand[]; notes?: string[] };
@@ -43,7 +72,7 @@ function summarize(results: BrandResult[], rejected: RejectedBrand[], notes: str
 
 // Post the finished job back to wherever it came from.
 export async function deliverJob(jobId: string) {
-  const { job, results, buffer } = await workbookForJob(jobId);
+  const { job, results } = await workbookForJob(jobId);
   const state = (job.state ?? {}) as { rejected?: RejectedBrand[]; notes?: string[] };
   const text =
     job.status === "failed"
@@ -51,17 +80,14 @@ export async function deliverJob(jobId: string) {
       : summarize(results, state.rejected ?? [], state.notes ?? []);
   await prisma.researchJob.update({ where: { id: jobId }, data: { summary: text } });
 
-  const filename = `DGA_research_${job.kind}_${job.createdAt.toISOString().slice(0, 10)}_${job.id.slice(-5)}.xlsx`;
+  // Email first so a Slack problem can't block it.
+  if (job.emailTo) await emailResults(job, job.emailTo, text).catch((e) => console.error("Results email failed", e));
   if (job.slackChannel) {
-    await postMessage(job.slackChannel, text, job.slackThread);
-    if (results.length) await uploadFile({ channel: job.slackChannel, threadTs: job.slackThread, filename, data: buffer });
-  }
-  if (job.emailTo && process.env.ADMIN_EMAIL) {
-    await sendGmailMessage({
-      from: process.env.ADMIN_EMAIL,
-      to: job.emailTo,
-      subject: `Research results: ${job.requestText.slice(0, 70)}`,
-      text: `${text.replace(/\*/g, "")}\n\nDownload the Excel file: ${resultsLink(job)}`,
-    }).catch((e) => console.error("Results email failed", e));
+    // Download link right under the headline, so it survives Slack's length cap
+    // and works even if the file upload below fails.
+    const [head, ...rest] = text.split("\n");
+    const withLink = results.length ? [head, `📎 <${resultsLink(job)}|Download the Excel file>`, ...rest].join("\n") : text;
+    await postMessage(job.slackChannel, withLink, job.slackThread);
+    if (results.length) await attachResultsFile(job.id, job.slackChannel, job.slackThread);
   }
 }
